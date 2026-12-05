@@ -851,7 +851,7 @@ async function runMultiPassOCR(imgEl) {
       else                                setVariantUI(v.id, 100, `${extr.candidates.length} kandidat`, 'found');
 
       // crop sudah pasti area ED → tanggal valid pertama langsung dipakai
-      if (extr && extr.type === 'certain') {
+      if (extr) {
         for (let j = i + 1; j < total; j++) setVariantUI(OCR_VARIANTS[j].id, 100, 'dilewati', 'failed');
         return { result: extr, variantLabel: v.label, texts };
       }
