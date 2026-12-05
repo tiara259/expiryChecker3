@@ -817,13 +817,17 @@ async function runMultiPassOCR(imgEl) {
       texts.push({ label: 'Gemini AI', text: gText });
       const gExtr = extractExpiryDate(gText);
 
-      if (gExtr && gExtr.type === 'certain') {
-        setVariantUI('gemini', 100, gExtr.extraction.displayDate || gExtr.extraction.normalizedDate, 'found');
-        OCR_VARIANTS.forEach(v => setVariantUI(v.id, 100, 'dilewati', 'failed'));
-        return { result: gExtr, variantLabel: 'Gemini AI', texts };
-      }
-      setVariantUI('gemini', 100, gExtr ? 'kurang pasti' : 'tidak ada tanggal', 'failed');
-      addVotes(votes, prodSet, gExtr, 'Gemini AI');   // tetap ikut voting bersama Tesseract
+      if (gExtr) {
+  setVariantUI('gemini', 100,
+    gExtr.type === 'certain'
+      ? (gExtr.extraction.displayDate || gExtr.extraction.normalizedDate)
+      : `${gExtr.candidates.length} kandidat`,
+    'found');
+  OCR_VARIANTS.forEach(v => setVariantUI(v.id, 100, 'dilewati', 'failed'));
+  return { result: gExtr, variantLabel: 'Gemini AI', texts };
+}
+setVariantUI('gemini', 100, 'tidak ada tanggal', 'failed');
+       
     } catch (err) {
       console.warn('Gemini gagal:', err);
       setVariantUI('gemini', 100, Gemini.shortError(err), 'vb-error');
