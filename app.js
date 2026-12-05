@@ -1465,15 +1465,15 @@ function extractExpiryDate(ocrText) {
   }
 
   // Step 6: multiple unlabelled dates → ask user to confirm
-  return {
-    type: 'confirm',
-    prodKeys: Array.from(prodDateKeys),
-    candidates: unique.slice(0, 6).map(e => ({
-      normalizedDate: e.normalizedDate,
-      displayDate:    e.displayDate,
-      dateObject:     e.dateObject,
-      patternName:    e.patternName,
-      rawMatch:       e.rawMatch,
+  // return {
+  //   type: 'confirm',
+  //   prodKeys: Array.from(prodDateKeys),
+  //   candidates: unique.slice(0, 6).map(e => ({
+  //     normalizedDate: e.normalizedDate,
+  //     displayDate:    e.displayDate,
+  //     dateObject:     e.dateObject,
+  //     patternName:    e.patternName,
+  //     rawMatch:       e.rawMatch,
     })),
   };
 }
