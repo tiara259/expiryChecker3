@@ -1478,8 +1478,9 @@ function extractExpiryDate(ocrText) {
   //     dateObject:     e.dateObject,
   //     patternName:    e.patternName,
   //     rawMatch:       e.rawMatch,
-    })),
-  };
+  //   })),
+  // };
+   return null;
 }
 
 /* ============================================================
