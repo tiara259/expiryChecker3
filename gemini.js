@@ -1,96 +1,130 @@
 /**
- * Vercel Serverless Function — /api/gemini
- * Menyimpan API key Gemini di server (Environment Variables), bukan di browser.
- *
- * Environment Variables (Vercel → Settings → Environment Variables):
- *   GEMINI_API_KEY  (wajib)  API key dari Google AI Studio
- *   ACCESS_CODE     (opsional) kode akses sederhana; kalau diisi, pengguna harus memasukkannya sekali
- *   GEMINI_MODEL    (opsional) default: gemini-2.5-flash
+ * ED Scanner — gemini.js (versi Vercel)
+ * Memanggil /api/gemini (serverless function). API key Gemini disimpan di server Vercel,
+ * tidak pernah sampai ke browser. Mengembalikan TEKS MENTAH seperti Tesseract,
+ * lalu diproses extractExpiryDate() yang sama di app.js.
+ * Muat file ini SEBELUM app.js.
  */
+'use strict';
 
-const PROMPT =
-  'Gambar ini adalah potongan kemasan produk yang berisi cetakan tanggal kedaluwarsa ' +
-  '(bisa dot-matrix atau inkjet, miring, atau di atas warna latar). ' +
-  'Salin PERSIS semua teks yang terlihat, satu baris per baris, apa adanya ' +
-  '(contoh: "EXP 21 FEB 2029"). Perhatikan baik-baik angka yang mirip (5/6/8/9, 0/O, 1/I). ' +
-  'Jangan menjelaskan, jangan menambah teks, jangan menebak yang tidak terlihat. ' +
-  'Jika tidak ada teks sama sekali, balas dengan kosong.';
+const Gemini = (() => {
+  const ON_STORE   = 'ed_gemini_on';
+  const CODE_STORE = 'ed_access_code';
+  const ENDPOINT   = '/api/gemini';
+  const TIMEOUT_MS = 30000;
+  const MAX_SIDE   = 1600;
 
-const FALLBACK_MODELS = ['gemini-2.5-flash-lite', 'gemini-2.0-flash'];
-const TIMEOUT_MS = 25000;
-const MAX_B64_LEN = 4_000_000;   // ≈3 MB gambar; batas body Vercel 4,5 MB
+  const store = {
+    get(k)    { try { return localStorage.getItem(k); } catch { return null; } },
+    set(k, v) { try { localStorage.setItem(k, v); } catch {} },
+    del(k)    { try { localStorage.removeItem(k); } catch {} },
+  };
 
-async function callModel(model, b64, mime, key) {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
-  try {
-    const r = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-      {
-        method: 'POST',
-        signal: ctrl.signal,
-        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-        body: JSON.stringify({
-          contents: [{ parts: [
-            { text: PROMPT },
-            { inline_data: { mime_type: mime, data: b64 } },
-          ] }],
-          generationConfig: {
-            temperature: 0,
-            maxOutputTokens: 256,
-            thinkingConfig: { thinkingBudget: 0 },
-          },
-        }),
-      }
-    );
-    if (!r.ok) {
-      const e = new Error(`Gemini HTTP ${r.status}`);
-      e.status = r.status;
-      throw e;
-    }
-    const data = await r.json();
-    const parts = data?.candidates?.[0]?.content?.parts || [];
-    return parts.map(p => p.text || '').join('\n').trim();
-  } finally {
-    clearTimeout(timer);
-  }
-}
+  const isEnabled = () => store.get(ON_STORE) !== '0';   // default: aktif
+  const isReady   = () => isEnabled();
 
-module.exports = async function handler(req, res) {
-  res.setHeader('Cache-Control', 'no-store');
-
-  if (req.method !== 'POST') {
-    return res.status(405).json({ error: 'method' });
+  /* gambar → base64 JPEG (dikecilkan agar cepat & hemat kuota) */
+  function toBase64(dataURL) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => {
+        const s = Math.min(1, MAX_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
+        const c = document.createElement('canvas');
+        c.width  = Math.max(1, Math.round(img.naturalWidth * s));
+        c.height = Math.max(1, Math.round(img.naturalHeight * s));
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        resolve(c.toDataURL('image/jpeg', 0.92).split(',')[1]);
+      };
+      img.onerror = () => reject(new Error('Gambar tidak bisa dibaca'));
+      img.src = dataURL;
+    });
   }
 
-  const key = process.env.GEMINI_API_KEY;
-  if (!key) return res.status(500).json({ error: 'nokey' });
-
-  // Kode akses opsional
-  const need = process.env.ACCESS_CODE;
-  if (need && req.headers['x-access-code'] !== need) {
-    return res.status(401).json({ error: 'code' });
-  }
-
-  const { image, mime } = req.body || {};
-  if (typeof image !== 'string' || !image || image.length > MAX_B64_LEN) {
-    return res.status(400).json({ error: 'image' });
-  }
-  const mimeType = mime === 'image/png' ? 'image/png' : 'image/jpeg';
-
-  const first = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
-  const models = [first, ...FALLBACK_MODELS.filter(m => m !== first)];
-
-  let lastStatus = 502;
-  for (const m of models) {
+  async function post(b64) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
     try {
-      const text = await callModel(m, image, mimeType, key);
-      return res.status(200).json({ text, model: m });
+      const headers = { 'Content-Type': 'application/json' };
+      const code = store.get(CODE_STORE);
+      if (code) headers['x-access-code'] = code;
+
+      const res = await fetch(ENDPOINT, {
+        method: 'POST',
+        headers,
+        signal: ctrl.signal,
+        body: JSON.stringify({ image: b64, mime: 'image/jpeg' }),
+      });
+
+      let data = null;
+      try { data = await res.json(); } catch {}
+
+      if (!res.ok) {
+        const e = new Error(`HTTP ${res.status}`);
+        e.status = (data && data.error === 'nokey') ? 'nokey'
+                 : (data && data.error === 'code')  ? 'code'
+                 : (data && data.status) || res.status;
+        throw e;
+      }
+      return (data && data.text) || '';
     } catch (err) {
-      lastStatus = err.name === 'AbortError' ? 504 : (err.status || 502);
-      // key salah / diblokir → model lain tidak akan menolong
-      if ([400, 401, 403].includes(err.status)) break;
+      if (err.name === 'AbortError') { const e = new Error('Timeout'); e.status = 'timeout'; throw e; }
+      throw err;
+    } finally {
+      clearTimeout(timer);
     }
   }
-  return res.status(lastStatus).json({ error: 'upstream', status: lastStatus });
-};
+
+  /** OCR satu gambar (data URL) → teks mentah. Melempar Error kalau gagal (lalu pindah ke Tesseract). */
+  async function ocr(dataURL) {
+    const b64 = await toBase64(dataURL);
+    try {
+      return await post(b64);
+    } catch (err) {
+      // Server meminta kode akses → tanya sekali, simpan, coba lagi
+      if (err.status === 'code') {
+        const input = window.prompt('Masukkan kode akses untuk memakai Gemini:');
+        if (input) {
+          store.set(CODE_STORE, input.trim());
+          try { return await post(b64); }
+          catch (e2) { if (e2.status === 'code') store.del(CODE_STORE); throw e2; }
+        }
+      }
+      throw err;
+    }
+  }
+
+  /** Label pendek untuk baris progres. */
+  function shortError(err) {
+    switch (err && err.status) {
+      case 'nokey':   return 'key server kosong';
+      case 'code':    return 'kode salah';
+      case 'timeout': return 'timeout';
+      case 400: case 401: case 403: return 'key ditolak';
+      case 429:       return 'kuota habis';
+      case 404:       return 'server tak ada';
+      default:        return 'gagal';
+    }
+  }
+
+  /* UI: hanya toggle (key diatur di Vercel) */
+  function refreshStatus() {
+    const el = document.getElementById('gemini-status');
+    const tg = document.getElementById('gemini-toggle');
+    if (tg) tg.checked = isEnabled();
+    if (!el) return;
+    if (isEnabled()) { el.textContent = '✅ Gemini aktif (Tesseract jadi cadangan).'; el.className = 'gemini-status ok'; }
+    else             { el.textContent = 'Gemini dimatikan — scan memakai Tesseract saja.'; el.className = 'gemini-status'; }
+  }
+
+  function initUI() {
+    const tg = document.getElementById('gemini-toggle');
+    if (!tg) return;
+    tg.addEventListener('change', () => { store.set(ON_STORE, tg.checked ? '1' : '0'); refreshStatus(); });
+    refreshStatus();
+  }
+
+  document.addEventListener('DOMContentLoaded', initUI);
+  if (document.readyState !== 'loading') initUI();
+
+  return { ocr, isReady, shortError };
+})();
